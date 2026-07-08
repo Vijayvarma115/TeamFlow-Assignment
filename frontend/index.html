@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TeamFlow</title>
+    <script>
+      // Resolves theme synchronously, before first paint, to avoid a flash of unstyled
+      // content (Build Instructions §3 Phase 10 acceptance criteria). Personal override
+      // (localStorage, per project) always wins; otherwise we fall back to the last-known
+      // project default we cached after the first successful fetch. A brand-new browser's
+      // very first visit to a project it has never seen before has nothing to read yet and
+      // falls back to LIGHT — documented in docs/DESIGN_DECISIONS.md as the one unavoidable
+      // edge of an otherwise FOUC-free design.
+      (function resolveInitialTheme() {
+        try {
+          var match = window.location.pathname.match(/\/projects\/([a-zA-Z0-9-]+)/);
+          var projectId = match ? match[1] : null;
+          var theme = null;
+          if (projectId) {
+            theme = localStorage.getItem('teamflow:theme-override:' + projectId);
+            if (!theme) theme = localStorage.getItem('teamflow:project-default-theme:' + projectId);
+          }
+          if (!theme) theme = localStorage.getItem('teamflow:theme-override:global') || 'LIGHT';
+          if (theme === 'DARK') document.documentElement.classList.add('dark');
+        } catch (e) {
+          /* localStorage unavailable — default light, no crash */
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

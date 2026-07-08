@@ -1,0 +1,363 @@
+// TeamFlow — Prisma schema
+// Implements Engineering Spec §2.1 (ERD) exactly. See docs/ERD.md for the rendered diagram
+// and docs/DESIGN_DECISIONS.md for the reasoning behind each modelling choice referenced
+// in comments below.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  MEMBER
+}
+
+enum ProjectStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum Theme {
+  LIGHT
+  DARK
+}
+
+enum ViewMode {
+  KANBAN
+  LIST
+  CALENDAR
+}
+
+enum ProjectRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  DONE
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum RcaSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum RcaStatus {
+  DRAFT
+  IN_REVIEW
+  CHANGES_REQUESTED
+  CLOSED
+  CANCELLED
+}
+
+enum RcaSectionType {
+  TIMELINE
+  CONTRIBUTING_FACTORS
+  CORRECTIVE_ACTIONS
+  PREVENTIVE_MEASURES
+}
+
+enum ReviewerStatus {
+  PENDING
+  DECIDED
+}
+
+enum ReviewDecision {
+  APPROVE
+  REJECT
+}
+
+enum EntityType {
+  TASK
+  RCA
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+}
+
+enum DeliveryStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum NotificationType {
+  TASK_ASSIGNED
+  TASK_STATUS_CHANGED
+  RCA_SUBMITTED
+  RCA_REVIEW_DECISION
+  RCA_CANCELLED
+  MENTION
+}
+
+model User {
+  id                        String   @id @default(uuid())
+  email                     String   @unique
+  passwordHash              String
+  name                      String
+  role                      UserRole @default(MEMBER)
+  emailNotificationsEnabled Boolean  @default(true)
+  createdAt                 DateTime @default(now())
+
+  ownedProjects   Project[]         @relation("ProjectOwner")
+  memberships     ProjectMember[]
+  assignedTasks   Task[]            @relation("TaskAssignee")
+  createdRcas     Rca[]             @relation("RcaCreatedBy")
+  reviewSlots     RcaReviewer[]
+  reviews         Review[]
+  notifications   Notification[]
+  activityLogs    ActivityLog[]
+  comments        Comment[]
+  attachments     Attachment[]
+  viewPreferences ProjectViewPreference[]
+
+  @@index([email])
+}
+
+model Project {
+  id           String        @id @default(uuid())
+  name         String
+  description  String        @default("")
+  ownerId      String
+  owner        User          @relation("ProjectOwner", fields: [ownerId], references: [id])
+  status       ProjectStatus @default(ACTIVE)
+  // Human-facing task IDs start from this project-specific base (100, 200, 300...)
+  // so seeded demos can reference compact 3-digit codes instead of UUIDs.
+  taskIdBase   Int           @default(100)
+  // Default-only theme starting point. NOT the active per-user theme — see
+  // Product Spec §5.3.6 / docs/DESIGN_DECISIONS.md "theme reconciliation".
+  defaultTheme Theme?
+  createdAt    DateTime      @default(now())
+
+  members ProjectMember[]
+  tasks   Task[]
+  rcas    Rca[]
+  viewPreferences ProjectViewPreference[]
+
+  @@index([ownerId])
+  @@index([status])
+}
+
+model ProjectViewPreference {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  viewMode  ViewMode @default(KANBAN)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@unique([userId, projectId])
+  @@index([projectId])
+}
+
+model ProjectMember {
+  id          String      @id @default(uuid())
+  projectId   String
+  project     Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectRole ProjectRole @default(MEMBER)
+
+  @@unique([projectId, userId])
+  @@index([userId])
+}
+
+model Task {
+  id           String       @id @default(uuid())
+  projectId    String
+  project      Project      @relation(fields: [projectId], references: [id])
+  parentTaskId String?
+  parentTask   Task?        @relation("Subtasks", fields: [parentTaskId], references: [id])
+  subtasks     Task[]       @relation("Subtasks")
+  title        String
+  description  String       @default("")
+  status       TaskStatus   @default(TODO)
+  priority     TaskPriority @default(MEDIUM)
+  assigneeId   String?
+  assignee     User?        @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  dueDate      DateTime?
+  position     Int          @default(0)
+  // Project-scoped sequence used to derive the compact public task ID.
+  taskNumber   Int
+  shortId      Int          @unique
+  // Optimistic locking — Engineering Spec §1. Every update must supply the version
+  // it read; a mismatch returns 409, never a silent overwrite (Product Spec §5.2).
+  version      Int          @default(0)
+  createdAt    DateTime     @default(now())
+
+  // This task blocks others (this.id is the blocker)
+  blocksRelations   TaskRelation[] @relation("TaskBlocks")
+  // Other tasks block this one (this.id is the blocked task)
+  blockedByRelations TaskRelation[] @relation("TaskBlockedBy")
+
+  rcas Rca[]
+
+  @@index([projectId])
+  @@unique([projectId, taskNumber])
+  @@index([status])
+  @@index([dueDate])
+  @@index([assigneeId])
+}
+
+// Implements Engineering Spec §2.2 — deliberately NO same-project constraint, so a task
+// in one project can block/be-blocked-by a task in a different project (Product Spec §2.2,
+// Assignment Part 1's cross-project dependency requirement).
+model TaskRelation {
+  id            String @id @default(uuid())
+  taskId        String // the blocker
+  task          Task   @relation("TaskBlocks", fields: [taskId], references: [id], onDelete: Cascade)
+  relatedTaskId String // the blocked task
+  relatedTask   Task   @relation("TaskBlockedBy", fields: [relatedTaskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, relatedTaskId])
+  @@index([taskId])
+  @@index([relatedTaskId])
+}
+
+model Rca {
+  id          String      @id @default(uuid())
+  projectId   String
+  project     Project     @relation(fields: [projectId], references: [id])
+  taskId      String?
+  task        Task?       @relation(fields: [taskId], references: [id])
+  title       String
+  severity    RcaSeverity @default(MEDIUM)
+  status      RcaStatus   @default(DRAFT)
+  reviewCycle Int         @default(1)
+  createdById String
+  createdBy   User        @relation("RcaCreatedBy", fields: [createdById], references: [id])
+  closedAt    DateTime?
+  cancelReason String?
+  createdAt   DateTime    @default(now())
+
+  sections  RcaSection[]
+  reviewers RcaReviewer[]
+  reviews   Review[]
+
+  @@index([projectId])
+  @@index([status])
+}
+
+model RcaSection {
+  id      String         @id @default(uuid())
+  rcaId   String
+  rca     Rca            @relation(fields: [rcaId], references: [id], onDelete: Cascade)
+  type    RcaSectionType
+  content String         @default("")
+  order   Int
+
+  @@unique([rcaId, type])
+  @@index([rcaId])
+}
+
+// Cycle-scoped so review history survives a resubmission (Product Spec §4.3).
+model RcaReviewer {
+  id     String         @id @default(uuid())
+  rcaId  String
+  rca    Rca            @relation(fields: [rcaId], references: [id], onDelete: Cascade)
+  userId String
+  user   User           @relation(fields: [userId], references: [id])
+  cycle  Int
+  status ReviewerStatus @default(PENDING)
+
+  @@unique([rcaId, userId, cycle])
+  @@index([rcaId])
+}
+
+model Review {
+  id         String         @id @default(uuid())
+  rcaId      String
+  rca        Rca            @relation(fields: [rcaId], references: [id], onDelete: Cascade)
+  reviewerId String
+  reviewer   User           @relation(fields: [reviewerId], references: [id])
+  cycle      Int
+  decision   ReviewDecision
+  comment    String
+  createdAt  DateTime       @default(now())
+
+  @@index([rcaId])
+}
+
+// Reference-only — never inline binary content. See docs/DESIGN_DECISIONS.md
+// "attachments always reference externally-held bytes".
+model Attachment {
+  id           String     @id @default(uuid())
+  entityType   EntityType
+  entityId     String
+  fileKey      String
+  fileName     String
+  fileSize     Int
+  mimeType     String
+  uploadedById String
+  uploadedBy   User       @relation(fields: [uploadedById], references: [id])
+  createdAt    DateTime   @default(now())
+
+  @@index([entityType, entityId])
+}
+
+model Comment {
+  id               String     @id @default(uuid())
+  entityType       EntityType
+  entityId         String
+  authorId         String
+  author           User       @relation(fields: [authorId], references: [id])
+  content          String
+  mentionedUserIds String[]   @default([])
+  createdAt        DateTime   @default(now())
+
+  @@index([entityType, entityId])
+}
+
+// One row per (event, recipient, channel) — Engineering Spec §2.2.
+model Notification {
+  id             String              @id @default(uuid())
+  userId         String
+  user           User                @relation(fields: [userId], references: [id])
+  type           NotificationType
+  payload        Json
+  dedupeKey      String
+  channel        NotificationChannel
+  deliveryStatus DeliveryStatus      @default(PENDING)
+  read           Boolean             @default(false)
+  createdAt      DateTime            @default(now())
+
+  @@index([userId])
+  @@index([dedupeKey])
+}
+
+// Append-only. No service method ever updates or deletes a row here (Product Spec §5.2).
+model ActivityLog {
+  id         String     @id @default(uuid())
+  entityType EntityType
+  entityId   String
+  actorId    String
+  actor      User       @relation(fields: [actorId], references: [id])
+  action     String
+  metadata   Json        @default("{}")
+  createdAt  DateTime   @default(now())
+
+  @@index([entityType, entityId])
+  @@index([actorId])
+}

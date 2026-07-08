@@ -1,0 +1,38 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --color-surface: #ffffff;
+  --color-surface-alt: #f4f5f7;
+  --color-border: #e2e4e9;
+  --color-text: #16181d;
+  --color-text-muted: #6b7280;
+  --color-accent: #4f46e5;
+}
+
+.dark {
+  --color-surface: #16181d;
+  --color-surface-alt: #1f2229;
+  --color-border: #2c2f38;
+  --color-text: #f4f5f7;
+  --color-text-muted: #9aa0ab;
+  --color-accent: #818cf8;
+}
+
+body {
+  background-color: var(--color-surface-alt);
+  color: var(--color-text);
+}
+
+/* Visible focus ring everywhere */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Smooth momentum scrolling on iOS for any overflow-x/y container */
+.overflow-x-auto,
+.overflow-y-auto {
+  -webkit-overflow-scrolling: touch;
+}
